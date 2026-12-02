@@ -2,6 +2,28 @@ export type SeverityLevel = 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
 export type AlertLifecycleStatus = 'OPEN' | 'INVESTIGATING' | 'RESOLVED' | 'FALSE_POSITIVE';
 export type IncidentLifecycleStatus = 'TRIAGE' | 'CONTAINMENT' | 'ERADICATION' | 'RESOLVED';
 export type EndpointAgentStatus = 'active' | 'disconnected' | 'isolated';
+export type UserRole = 'viewer' | 'analyst' | 'admin';
+
+export interface DbUser {
+  id: string;
+  email: string;
+  name: string;
+  title: string;
+  role: UserRole;
+  password_hash: string;
+  created_at: string;
+}
+
+export interface DbAuditLog {
+  id: string;
+  timestamp: string;
+  actor_email: string;
+  actor_role: string;
+  action: string;
+  resource: string;
+  status: 'ALLOWED' | 'DENIED';
+  details: string;
+}
 
 export interface DbAlert {
   id: string;

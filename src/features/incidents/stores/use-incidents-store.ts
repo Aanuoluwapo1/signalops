@@ -1,6 +1,8 @@
 import { create } from 'zustand'
 import type { SecurityIncident, IncidentSeverity, IncidentStatus, InvestigationNote } from '@/types/incidents'
 import { INITIAL_SYNTHETIC_INCIDENTS } from '../services/incidents-mock'
+import { useAuthStore } from '@/stores/use-auth-store'
+import { apiClient } from '@/lib/api-client'
 
 interface IncidentsState {
   readonly incidents: readonly SecurityIncident[]
@@ -39,6 +41,9 @@ export const useIncidentsStore = create<IncidentsState>((set, get) => ({
   setStatusFilter: (status) => set({ statusFilter: status }),
 
   updateIncidentStatus: (id, status) => {
+    if (!useAuthStore.getState().requirePermission('analyst', 'advance incident lifecycle')) {
+      return
+    }
     set((state) => ({
       incidents: state.incidents.map((inc) =>
         inc.id === id
@@ -50,12 +55,17 @@ export const useIncidentsStore = create<IncidentsState>((set, get) => ({
           : inc,
       ),
     }))
+    void apiClient.updateIncidentStatus(id, status).catch(() => {})
   },
 
-  addInvestigationNote: (incidentId, text, author = 'Analyst Reynolds') => {
+  addInvestigationNote: (incidentId, text, author) => {
+    if (!useAuthStore.getState().requirePermission('analyst', 'add investigation notes')) {
+      return
+    }
+    const resolvedAuthor = author ?? useAuthStore.getState().user?.name ?? 'Analyst Reynolds'
     const newNote: InvestigationNote = {
       id: `note-${Date.now()}`,
-      author,
+      author: resolvedAuthor,
       timestamp: new Date().toISOString(),
       text,
     }
@@ -71,9 +81,13 @@ export const useIncidentsStore = create<IncidentsState>((set, get) => ({
           : inc,
       ),
     }))
+    void apiClient.addIncidentNote(incidentId, resolvedAuthor, text).catch(() => {})
   },
 
   toggleAssetStatus: (incidentId, assetName) => {
+    if (!useAuthStore.getState().requirePermission('admin', 'isolate or restore host assets')) {
+      return
+    }
     set((state) => ({
       incidents: state.incidents.map((inc) => {
         if (inc.id !== incidentId) return inc
@@ -90,9 +104,13 @@ export const useIncidentsStore = create<IncidentsState>((set, get) => ({
         }
       }),
     }))
+    void apiClient.toggleAssetIsolation(incidentId, assetName).catch(() => {})
   },
 
   createIncident: (data) => {
+    if (!useAuthStore.getState().requirePermission('analyst', 'create a new security incident')) {
+      return ''
+    }
     const nextIndex = get().incidents.length + 401
     const newId = `INC-${nextIndex}`
     const now = new Date().toISOString()

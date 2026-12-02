@@ -36,7 +36,7 @@ export function BackendBadge() {
     <div
       title={
         isConnected
-          ? `Connected to ${health?.service} (${health?.database}) - Uptime: ${health?.uptimeSeconds}s`
+          ? `Connected to ${health?.service} (${health?.database} · ${health?.auth ?? 'JWT + RBAC'})`
           : 'Backend API offline - Running in client-side simulation mode'
       }
       className="hidden md:inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-mono border transition-colors select-none bg-[#091322] border-[#162744] text-slate-300"

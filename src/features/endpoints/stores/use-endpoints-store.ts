@@ -1,6 +1,8 @@
 import { create } from 'zustand'
 import type { EndpointRecord, AgentStatus } from '@/types/endpoints'
 import { INITIAL_SYNTHETIC_ENDPOINTS } from '../services/endpoints-mock'
+import { useAuthStore } from '@/stores/use-auth-store'
+import { apiClient } from '@/lib/api-client'
 
 interface EndpointsState {
   readonly endpoints: readonly EndpointRecord[]
@@ -30,16 +32,21 @@ export const useEndpointsStore = create<EndpointsState>((set, get) => ({
   setSelectedEndpointId: (id) => set({ selectedEndpointId: id }),
 
   toggleEndpointIsolation: (id) => {
+    if (!useAuthStore.getState().requirePermission('admin', 'isolate or restore managed endpoints')) {
+      return
+    }
+    const target = get().endpoints.find((ep) => ep.id === id)
+    const nextStatus: AgentStatus = target?.agentStatus === 'isolated' ? 'active' : 'isolated'
     set((state) => ({
       endpoints: state.endpoints.map((ep) => {
         if (ep.id !== id) return ep
-        const newStatus: AgentStatus = ep.agentStatus === 'isolated' ? 'active' : 'isolated'
         return {
           ...ep,
-          agentStatus: newStatus,
+          agentStatus: nextStatus,
         }
       }),
     }))
+    void apiClient.updateEndpointStatus(id, nextStatus).catch(() => {})
   },
 
   getEndpointById: (id) => {

@@ -13,6 +13,8 @@ import {
   INITIAL_WEBHOOKS,
   INITIAL_ANALYST_PROFILE,
 } from '../services/settings-mock'
+import { useAuthStore } from '@/stores/use-auth-store'
+import { apiClient } from '@/lib/api-client'
 
 export type SettingsTab = 'rules' | 'harness' | 'webhooks' | 'profile'
 
@@ -47,9 +49,13 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   setActiveTab: (tab) => set({ activeTab: tab }),
 
   toggleRule: (id) => {
+    if (!useAuthStore.getState().requirePermission('admin', 'toggle SIEM detection rules')) {
+      return
+    }
     set((state) => {
       const targetRule = state.rules.find((r) => r.id === id)
       const nextState = !targetRule?.enabled
+      void apiClient.toggleRule(id, nextState).catch(() => {})
       return {
         rules: state.rules.map((r) => (r.id === id ? { ...r, enabled: nextState } : r)),
         toastMessage: `Rule ${id} ${nextState ? 'ENABLED' : 'DISABLED'}`,

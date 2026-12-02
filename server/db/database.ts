@@ -1,7 +1,9 @@
 import { DatabaseSync } from 'node:sqlite';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { hashPassword } from '../lib/crypto-auth.js';
 import {
   SEED_ALERTS,
   SEED_INCIDENTS,
@@ -20,9 +22,12 @@ import type {
   DbEndpoint,
   DbEvent,
   DbDetectionRule,
+  DbUser,
+  DbAuditLog,
   AlertLifecycleStatus,
   IncidentLifecycleStatus,
   EndpointAgentStatus,
+  UserRole,
 } from './types.js';
 
 const DATA_DIR = process.env.VERCEL
@@ -139,7 +144,70 @@ db.exec(`
     query TEXT NOT NULL,
     false_positive_rate TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    email TEXT UNIQUE NOT NULL,
+    name TEXT NOT NULL,
+    title TEXT NOT NULL,
+    role TEXT NOT NULL CHECK(role IN ('viewer', 'analyst', 'admin')),
+    password_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS audit_logs (
+    id TEXT PRIMARY KEY,
+    timestamp TEXT NOT NULL,
+    actor_email TEXT NOT NULL,
+    actor_role TEXT NOT NULL,
+    action TEXT NOT NULL,
+    resource TEXT NOT NULL,
+    status TEXT NOT NULL,
+    details TEXT NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_audit_logs_timestamp ON audit_logs(timestamp DESC);
 `);
+
+// Auto-seed RBAC demo users if users table is empty
+const userCountRow = db.prepare('SELECT COUNT(*) as count FROM users').get() as { count: number };
+if (userCountRow.count === 0) {
+  const now = new Date().toISOString();
+  const seedUsers: { id: string; email: string; name: string; title: string; role: UserRole; password: string }[] = [
+    {
+      id: 'usr-viewer-01',
+      email: 'viewer@signalops.io',
+      name: 'Auditor Vance',
+      title: 'Read-Only Compliance Auditor',
+      role: 'viewer',
+      password: process.env.SEED_VIEWER_PASSWORD || 'Viewer!2026',
+    },
+    {
+      id: 'usr-analyst-01',
+      email: 'analyst@signalops.io',
+      name: 'Analyst Reynolds',
+      title: 'Tier 2 SOC Analyst',
+      role: 'analyst',
+      password: process.env.SEED_ANALYST_PASSWORD || 'Analyst!2026',
+    },
+    {
+      id: 'usr-admin-01',
+      email: 'admin@signalops.io',
+      name: 'Commander Chen',
+      title: 'SOC Incident Commander',
+      role: 'admin',
+      password: process.env.SEED_ADMIN_PASSWORD || 'Admin!2026',
+    },
+  ];
+
+  const insertUser = db.prepare(`
+    INSERT INTO users (id, email, name, title, role, password_hash, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `);
+  for (const u of seedUsers) {
+    insertUser.run(u.id, u.email, u.name, u.title, u.role, hashPassword(u.password), now);
+  }
+}
 
 // Auto-seed initial data if empty
 const countStmt = db.prepare('SELECT COUNT(*) as count FROM alerts');
@@ -361,23 +429,30 @@ export const dbQueries = {
     linked_alert_ids: string[];
   }): string {
     const now = new Date().toISOString();
-    const insertInc = db.prepare(`
-      INSERT INTO incidents (id, title, severity, status, assigned_analyst, summary, created_timestamp, updated_timestamp, is_synthetic, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
-    `);
-    insertInc.run(data.id, data.title, data.severity, data.status, data.assigned_analyst, data.summary, now, now, now);
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const insertInc = db.prepare(`
+        INSERT INTO incidents (id, title, severity, status, assigned_analyst, summary, created_timestamp, updated_timestamp, is_synthetic, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+      `);
+      insertInc.run(data.id, data.title, data.severity, data.status, data.assigned_analyst, data.summary, now, now, now);
 
-    const insertAsset = db.prepare('INSERT INTO incident_assets (incident_id, hostname, ip_address, is_isolated) VALUES (?, ?, ?, ?)');
-    for (const a of data.affected_assets) {
-      insertAsset.run(data.id, a.hostname, a.ip_address, a.is_isolated ? 1 : 0);
+      const insertAsset = db.prepare('INSERT INTO incident_assets (incident_id, hostname, ip_address, is_isolated) VALUES (?, ?, ?, ?)');
+      for (const a of data.affected_assets) {
+        insertAsset.run(data.id, a.hostname, a.ip_address, a.is_isolated ? 1 : 0);
+      }
+
+      const insertLink = db.prepare('INSERT INTO incident_linked_alerts (incident_id, alert_id) VALUES (?, ?)');
+      for (const alertId of data.linked_alert_ids) {
+        insertLink.run(data.id, alertId);
+      }
+
+      db.exec('COMMIT');
+      return data.id;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
     }
-
-    const insertLink = db.prepare('INSERT INTO incident_linked_alerts (incident_id, alert_id) VALUES (?, ?)');
-    for (const alertId of data.linked_alert_ids) {
-      insertLink.run(data.id, alertId);
-    }
-
-    return data.id;
   },
 
   updateIncidentStatus(id: string, status: IncidentLifecycleStatus): boolean {
@@ -387,7 +462,7 @@ export const dbQueries = {
   },
 
   addIncidentNote(incidentId: string, author: string, text: string): DbIncidentNote {
-    const id = `NOTE-${Date.now()}`;
+    const id = `NOTE-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
     const timestamp = new Date().toISOString();
     const stmt = db.prepare('INSERT INTO incident_notes (id, incident_id, author, timestamp, text) VALUES (?, ?, ?, ?, ?)');
     stmt.run(id, incidentId, author, timestamp, text);
@@ -450,8 +525,35 @@ export const dbQueries = {
       endpointHealth,
       openIncidents,
       mttaMinutes: 4.2,
-      databaseSizeBytes: fs.existsSync(DB_PATH) ? fs.statSync(DB_PATH).size : 0,
       timestamp: new Date().toISOString(),
     };
+  },
+
+  getUserByEmail(email: string): DbUser | undefined {
+    const stmt = db.prepare('SELECT * FROM users WHERE email = ?');
+    return stmt.get(email) as unknown as DbUser | undefined;
+  },
+
+  recordAuditLog(entry: {
+    actor_email: string;
+    actor_role: string;
+    action: string;
+    resource: string;
+    status: 'ALLOWED' | 'DENIED';
+    details: string;
+  }): DbAuditLog {
+    const id = `AUD-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+    const timestamp = new Date().toISOString();
+    const stmt = db.prepare(`
+      INSERT INTO audit_logs (id, timestamp, actor_email, actor_role, action, resource, status, details)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    stmt.run(id, timestamp, entry.actor_email, entry.actor_role, entry.action, entry.resource, entry.status, entry.details);
+    return { id, timestamp, ...entry };
+  },
+
+  getAuditLogs(limit = 50): DbAuditLog[] {
+    const stmt = db.prepare('SELECT * FROM audit_logs ORDER BY timestamp DESC LIMIT ?');
+    return stmt.all(limit) as unknown as DbAuditLog[];
   },
 };

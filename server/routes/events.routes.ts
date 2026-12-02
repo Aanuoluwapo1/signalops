@@ -3,13 +3,15 @@ import { dbQueries } from '../db/database.js';
 
 export const eventsRouter = Router();
 
-// GET /api/events
+// GET /api/events (Public read-only, strictly clamped limit)
 eventsRouter.get('/', (req, res) => {
   try {
-    const limit = req.query.limit ? Number(req.query.limit) : 50;
+    const rawLimit = req.query.limit !== undefined ? Number(req.query.limit) : 50;
+    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.trunc(rawLimit), 1), 200) : 50;
     const events = dbQueries.getEvents(limit);
-    res.json({ success: true, count: events.length, data: events });
+    return res.json({ success: true, count: events.length, data: events });
   } catch (error) {
-    res.status(500).json({ success: false, error: (error as Error).message });
+    console.error('GET /api/events error:', error);
+    return res.status(500).json({ success: false, error: 'Failed to retrieve SIEM events' });
   }
 });

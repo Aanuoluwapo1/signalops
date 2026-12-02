@@ -1,6 +1,8 @@
 import { create } from 'zustand'
 import type { AlertSeverity, AlertStatus, SecurityAlert } from '@/types/alerts'
 import { INITIAL_SYNTHETIC_ALERTS } from '../services/alerts-mock'
+import { useAuthStore } from '@/stores/use-auth-store'
+import { apiClient } from '@/lib/api-client'
 
 export type SortOption = 'timestamp_desc' | 'timestamp_asc' | 'severity_desc' | 'severity_asc'
 
@@ -47,14 +49,21 @@ export const useAlertsStore = create<AlertsState>((set, get) => ({
   setCurrentPage: (page: number) => set({ currentPage: page }),
 
   updateAlertStatus: (id: string, status: AlertStatus) => {
+    if (!useAuthStore.getState().requirePermission('analyst', 'update alert triage status')) {
+      return
+    }
     set((state) => ({
       alerts: state.alerts.map((alert) =>
         alert.id === id ? { ...alert, status } : alert,
       ),
     }))
+    void apiClient.updateAlertStatus(id, status).catch(() => {})
   },
 
   assignAlert: (id: string, analyst: string) => {
+    if (!useAuthStore.getState().requirePermission('analyst', 'assign alerts')) {
+      return
+    }
     set((state) => ({
       alerts: state.alerts.map((alert) =>
         alert.id === id ? { ...alert, assignedAnalyst: analyst } : alert,

@@ -1,101 +1,192 @@
 import { Router } from 'express';
+import crypto from 'node:crypto';
+import { z } from 'zod';
 import { dbQueries } from '../db/database.js';
-import type { IncidentLifecycleStatus } from '../db/types.js';
+import { requireRole, type AuthenticatedRequest } from '../middleware/auth.js';
 
 export const incidentsRouter = Router();
 
-// GET /api/incidents
+const createIncidentSchema = z.object({
+  title: z.string().trim().min(3).max(160),
+  severity: z.enum(['CRITICAL', 'HIGH', 'MEDIUM', 'LOW']),
+  status: z.enum(['TRIAGE', 'CONTAINMENT', 'ERADICATION', 'RESOLVED']).optional(),
+  assigned_analyst: z.string().trim().min(1).max(80).optional(),
+  summary: z.string().trim().max(2000).optional(),
+  affected_assets: z
+    .array(
+      z.object({
+        hostname: z.string().trim().min(1).max(120),
+        ip_address: z.string().trim().min(1).max(64),
+        is_isolated: z.boolean().optional(),
+      }),
+    )
+    .max(25)
+    .optional(),
+  linked_alert_ids: z.array(z.string().trim().min(1).max(64)).max(50).optional(),
+});
+
+const updateStatusSchema = z.object({
+  status: z.enum(['TRIAGE', 'CONTAINMENT', 'ERADICATION', 'RESOLVED']),
+});
+
+const addNoteSchema = z.object({
+  author: z.string().trim().min(1).max(80).optional(),
+  text: z.string().trim().min(1).max(2000),
+});
+
+// GET /api/incidents (Public read-only)
 incidentsRouter.get('/', (_req, res) => {
   try {
     const incidents = dbQueries.getIncidents();
-    res.json({ success: true, count: incidents.length, data: incidents });
+    return res.json({ success: true, count: incidents.length, data: incidents });
   } catch (error) {
-    res.status(500).json({ success: false, error: (error as Error).message });
+    console.error('GET /api/incidents error:', error);
+    return res.status(500).json({ success: false, error: 'Failed to retrieve incidents' });
   }
 });
 
-// GET /api/incidents/:id
+// GET /api/incidents/:id (Public read-only)
 incidentsRouter.get('/:id', (req, res) => {
   try {
     const incident = dbQueries.getIncidentById(req.params.id);
     if (!incident) {
       return res.status(404).json({ success: false, error: 'Incident not found' });
     }
-    res.json({ success: true, data: incident });
+    return res.json({ success: true, data: incident });
   } catch (error) {
-    res.status(500).json({ success: false, error: (error as Error).message });
+    console.error('GET /api/incidents/:id error:', error);
+    return res.status(500).json({ success: false, error: 'Failed to retrieve incident' });
   }
 });
 
-// POST /api/incidents
-incidentsRouter.post('/', (req, res) => {
+// POST /api/incidents (Requires Analyst or Admin)
+incidentsRouter.post('/', requireRole('analyst', 'admin'), (req: AuthenticatedRequest, res) => {
   try {
-    const { title, severity, status, assigned_analyst, summary, affected_assets, linked_alert_ids } = req.body;
-    if (!title || !severity) {
-      return res.status(400).json({ success: false, error: 'Title and severity are required' });
+    const parsed = createIncidentSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        success: false,
+        error: 'Invalid incident payload. Provide valid title and severity.',
+      });
     }
 
-    const id = `INC-${new Date().getFullYear()}-${String(Math.floor(Math.random() * 900) + 100)}`;
+    const { title, severity, status, assigned_analyst, summary, affected_assets, linked_alert_ids } = parsed.data;
+    const id = `INC-${new Date().getFullYear()}-${crypto.randomUUID().slice(0, 6).toUpperCase()}`;
+
     const createdId = dbQueries.createIncident({
       id,
       title,
       severity,
-      status: status || 'TRIAGE',
-      assigned_analyst: assigned_analyst || 'Analyst Reynolds',
-      summary: summary || '',
-      affected_assets: affected_assets || [],
-      linked_alert_ids: linked_alert_ids || [],
+      status: status ?? 'TRIAGE',
+      assigned_analyst: assigned_analyst ?? req.user!.name,
+      summary: summary ?? '',
+      affected_assets: affected_assets ?? [],
+      linked_alert_ids: linked_alert_ids ?? [],
     });
 
-    res.status(201).json({ success: true, incidentId: createdId, message: 'Incident created successfully' });
+    dbQueries.recordAuditLog({
+      actor_email: req.user!.email,
+      actor_role: req.user!.role,
+      action: 'INCIDENT_CREATED',
+      resource: `incident:${createdId}`,
+      status: 'ALLOWED',
+      details: `Created ${severity} incident "${title}"`,
+    });
+
+    return res.status(201).json({ success: true, incidentId: createdId, message: 'Incident created successfully' });
   } catch (error) {
-    res.status(500).json({ success: false, error: (error as Error).message });
+    console.error('POST /api/incidents error:', error);
+    return res.status(500).json({ success: false, error: 'Failed to create incident' });
   }
 });
 
-// PATCH /api/incidents/:id/status
-incidentsRouter.patch('/:id/status', (req, res) => {
+// PATCH /api/incidents/:id/status (Requires Analyst or Admin)
+incidentsRouter.patch('/:id/status', requireRole('analyst', 'admin'), (req: AuthenticatedRequest, res) => {
   try {
-    const { status } = req.body as { status: IncidentLifecycleStatus };
-    if (!status) {
-      return res.status(400).json({ success: false, error: 'Status is required' });
+    const parsed = updateStatusSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({
+        success: false,
+        error: 'Status must be one of: TRIAGE, CONTAINMENT, ERADICATION, RESOLVED',
+      });
     }
 
-    const updated = dbQueries.updateIncidentStatus(req.params.id, status);
+    const incidentId = String(req.params.id);
+    const updated = dbQueries.updateIncidentStatus(incidentId, parsed.data.status);
     if (!updated) {
       return res.status(404).json({ success: false, error: 'Incident not found' });
     }
 
-    res.json({ success: true, message: `Incident lifecycle status advanced to ${status}` });
+    dbQueries.recordAuditLog({
+      actor_email: req.user!.email,
+      actor_role: req.user!.role,
+      action: 'INCIDENT_STATUS_UPDATED',
+      resource: `incident:${incidentId}`,
+      status: 'ALLOWED',
+      details: `Lifecycle moved to ${parsed.data.status}`,
+    });
+
+    return res.json({ success: true, message: `Incident lifecycle status advanced to ${parsed.data.status}` });
   } catch (error) {
-    res.status(500).json({ success: false, error: (error as Error).message });
+    console.error('PATCH /api/incidents/:id/status error:', error);
+    return res.status(500).json({ success: false, error: 'Failed to update incident status' });
   }
 });
 
-// POST /api/incidents/:id/notes
-incidentsRouter.post('/:id/notes', (req, res) => {
+// POST /api/incidents/:id/notes (Requires Analyst or Admin)
+incidentsRouter.post('/:id/notes', requireRole('analyst', 'admin'), (req: AuthenticatedRequest, res) => {
   try {
-    const { author, text } = req.body as { author: string; text: string };
-    if (!text) {
-      return res.status(400).json({ success: false, error: 'Note text is required' });
+    const parsed = addNoteSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ success: false, error: 'Valid note text (1-2000 chars) is required' });
     }
 
-    const note = dbQueries.addIncidentNote(req.params.id, author || 'Analyst Reynolds', text);
-    res.status(201).json({ success: true, data: note });
+    const incidentId = String(req.params.id);
+    const existing = dbQueries.getIncidentById(incidentId);
+    if (!existing) {
+      return res.status(404).json({ success: false, error: 'Incident not found' });
+    }
+
+    const note = dbQueries.addIncidentNote(incidentId, req.user!.name, parsed.data.text);
+
+    dbQueries.recordAuditLog({
+      actor_email: req.user!.email,
+      actor_role: req.user!.role,
+      action: 'INCIDENT_NOTE_ADDED',
+      resource: `incident:${incidentId}`,
+      status: 'ALLOWED',
+      details: `Appended investigation note ${note.id}`,
+    });
+
+    return res.status(201).json({ success: true, data: note });
   } catch (error) {
-    res.status(500).json({ success: false, error: (error as Error).message });
+    console.error('POST /api/incidents/:id/notes error:', error);
+    return res.status(500).json({ success: false, error: 'Failed to add incident note' });
   }
 });
 
-// POST /api/incidents/:id/assets/:hostname/isolate
-incidentsRouter.post('/:id/assets/:hostname/isolate', (req, res) => {
+// POST /api/incidents/:id/assets/:hostname/isolate (Requires SOC Admin only)
+incidentsRouter.post('/:id/assets/:hostname/isolate', requireRole('admin'), (req: AuthenticatedRequest, res) => {
   try {
-    const toggled = dbQueries.toggleAssetIsolation(req.params.id, req.params.hostname);
+    const incidentId = String(req.params.id);
+    const hostname = String(req.params.hostname);
+    const toggled = dbQueries.toggleAssetIsolation(incidentId, hostname);
     if (!toggled) {
       return res.status(404).json({ success: false, error: 'Asset or incident not found' });
     }
-    res.json({ success: true, message: `Isolation status toggled for host ${req.params.hostname}` });
+
+    dbQueries.recordAuditLog({
+      actor_email: req.user!.email,
+      actor_role: req.user!.role,
+      action: 'HOST_ISOLATION_TOGGLED',
+      resource: `host:${hostname}`,
+      status: 'ALLOWED',
+      details: `Toggled containment state within incident ${incidentId}`,
+    });
+
+    return res.json({ success: true, message: `Isolation status toggled for host ${hostname}` });
   } catch (error) {
-    res.status(500).json({ success: false, error: (error as Error).message });
+    console.error('POST /api/incidents/:id/assets/:hostname/isolate error:', error);
+    return res.status(500).json({ success: false, error: 'Failed to toggle asset isolation' });
   }
 });

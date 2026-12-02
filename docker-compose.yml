@@ -1,0 +1,24 @@
+services:
+  signalops:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: signalops-soc
+    restart: unless-stopped
+    ports:
+      - "3001:3001"
+    environment:
+      NODE_ENV: production
+      PORT: "3001"
+      SERVE_STATIC: "true"
+      JWT_SECRET: "${JWT_SECRET:-change-me-to-a-32-char-random-secret-key}"
+      CORS_ORIGINS: "${CORS_ORIGINS:-http://localhost:3001,http://localhost:5173}"
+    volumes:
+      - signalops_data:/app/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
+volumes:
+  signalops_data:
