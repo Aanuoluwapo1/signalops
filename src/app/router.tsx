@@ -11,8 +11,13 @@ import { AnalyticsPage } from '@/features/analytics/pages/analytics-page'
 import { ReportsPage } from '@/features/reports/pages/reports-page'
 import { SettingsPage } from '@/features/settings/pages/settings-page'
 import { NotFoundPage } from '@/features/not-found/not-found-page'
+import { LoginPage } from '@/features/auth/pages/login-page'
 
 const router = createBrowserRouter([
+  {
+    path: '/login',
+    element: <LoginPage />,
+  },
   {
     path: '/',
     element: <AppShell />,

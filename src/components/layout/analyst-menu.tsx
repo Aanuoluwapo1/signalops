@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import { Shield, ChevronDown, LogIn, LogOut, Lock, RefreshCw } from 'lucide-react';
 import { useAuthStore } from '@/stores/use-auth-store';
 
@@ -27,9 +28,8 @@ export function AnalystMenu() {
 
   if (!user) {
     return (
-      <button
-        type="button"
-        onClick={() => openAuthModal()}
+      <Link
+        to="/login"
         className="flex items-center gap-2 h-8 px-3 rounded-md bg-cyan-950/70 hover:bg-cyan-900/70 border border-cyan-700/60 text-cyan-200 text-xs font-medium transition-colors"
         aria-label="Sign in to SignalOps"
       >
@@ -38,7 +38,7 @@ export function AnalystMenu() {
         <span className="hidden lg:inline text-[10px] font-mono text-cyan-400/80 border-l border-cyan-800/80 pl-2">
           READ-ONLY
         </span>
-      </button>
+      </Link>
     );
   }
 
