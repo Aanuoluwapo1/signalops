@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { Shield, ChevronDown, LogIn, LogOut, Lock, RefreshCw } from 'lucide-react';
 import { useAuthStore } from '@/stores/use-auth-store';
 
@@ -10,6 +10,7 @@ const ROLE_STYLES = {
 } as const;
 
 export function AnalystMenu() {
+  const navigate = useNavigate();
   const { user, openAuthModal, logout } = useAuthStore();
   const [isOpen, setIsOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -114,7 +115,7 @@ export function AnalystMenu() {
               type="button"
               onClick={() => {
                 setIsOpen(false);
-                void logout();
+                void logout().then(() => navigate('/login', { replace: true }));
               }}
               className="w-full px-2.5 py-1.5 flex items-center gap-2 rounded hover:bg-red-950/40 text-red-300 text-left"
             >
